@@ -1,0 +1,50 @@
+{
+  "entities": {
+    "Raffle": {
+      "title": "Raffle",
+      "description": "Raffle details and PIX transfer info",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "description": { "type": "string" },
+        "pricePerTicket": { "type": "number" },
+        "totalTickets": { "type": "number" },
+        "prizeName": { "type": "string" },
+        "prizeDescription": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "pixKey": { "type": "string" },
+        "pixReceiverName": { "type": "string" },
+        "pixCity": { "type": "string" }
+      },
+      "required": ["id", "title", "pricePerTicket", "totalTickets", "pixKey"]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Individual ticket booking information",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "number": { "type": "string" },
+        "status": { "type": "string", "enum": ["available", "reserved", "sold"] },
+        "buyerName": { "type": "string" },
+        "buyerPhone": { "type": "string" },
+        "reservedAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "confirmedAt": { "type": "number" }
+      },
+      "required": ["id", "number", "status"]
+    }
+  },
+  "firestore": {
+    "/raffles/{raffleId}": {
+      "schema": "Raffle",
+      "description": "Metadata for the raffle"
+    },
+    "/tickets/{ticketId}": {
+      "schema": "Ticket",
+      "description": "Ticketing database"
+    }
+  }
+}

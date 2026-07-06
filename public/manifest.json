@@ -1,0 +1,18 @@
+{
+  "short_name": "RifaPro",
+  "name": "RifaPro - Sistema de Rifas Online",
+  "description": "Sistema profissional de rifas online com pagamentos integrados.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a0a0a",
+  "theme_color": "#f59e0b",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/3112/3112933.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

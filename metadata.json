@@ -1,0 +1,8 @@
+{
+  "name": "Remix: Rifa Kit Churrasco",
+  "description": "Sistema de rifa Kit Churrasco com números de 01 a 100, reserva temporária de 5 minutos, e painel de controle do organizador.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

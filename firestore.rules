@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Rules for raffle configuration documents
+    match /raffles/{raffleId} {
+      allow read, write: if true;
+    }
+
+    // Rules for individual tickets (available, reserved, or sold)
+    match /tickets/{ticketId} {
+      allow read, write: if true;
+    }
+  }
+}
