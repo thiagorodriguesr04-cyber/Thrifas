@@ -7,6 +7,8 @@ export interface Ticket {
   reservedAt: number | null; // Milliseconds timestamp
   expiresAt: number | null; // Milliseconds timestamp
   confirmedAt: number | null; // Milliseconds timestamp
+  paymentSubmitted?: boolean | null;
+  paymentSubmittedAt?: number | null;
 }
 
 export interface Raffle {

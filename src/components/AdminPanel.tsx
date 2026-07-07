@@ -1,4 +1,4 @@
-import { useState, FormEvent } from 'react';
+import { useState, FormEvent, useEffect, useRef } from 'react';
 import { Ticket, Raffle } from '../types';
 import { 
   getTickets, 
@@ -20,7 +20,9 @@ import {
   Filter,
   Link,
   Copy,
-  Settings
+  Settings,
+  Bell,
+  DollarSign
 } from 'lucide-react';
 
 interface AdminPanelProps {
@@ -39,6 +41,101 @@ export default function AdminPanel({
   const [filterType, setFilterType] = useState<'all' | 'reserved' | 'sold'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isResetting, setIsResetting] = useState(false);
+
+  // Real-time notifications and sound alert system
+  const [toasts, setToasts] = useState<{ id: string; message: string; type: 'reservation' | 'payment'; time: string }[]>([]);
+  const prevTicketsRef = useRef<Ticket[]>([]);
+
+  // Sound generator
+  const playNotificationSound = () => {
+    try {
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioContextClass) return;
+      const ctx = new AudioContextClass();
+      
+      // First chime (D5)
+      const osc1 = ctx.createOscillator();
+      const gain1 = ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(587.33, ctx.currentTime);
+      gain1.gain.setValueAtTime(0.12, ctx.currentTime);
+      gain1.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+      osc1.connect(gain1);
+      gain1.connect(ctx.destination);
+      osc1.start();
+      osc1.stop(ctx.currentTime + 0.3);
+
+      // Second chime (A5)
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(880.00, ctx.currentTime + 0.15);
+      gain2.gain.setValueAtTime(0, ctx.currentTime);
+      gain2.gain.setValueAtTime(0.12, ctx.currentTime + 0.15);
+      gain2.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.45);
+      osc2.connect(gain2);
+      gain2.connect(ctx.destination);
+      osc2.start(ctx.currentTime + 0.15);
+      osc2.stop(ctx.currentTime + 0.45);
+    } catch (err) {
+      console.error("Failed to play notification audio:", err);
+    }
+  };
+
+  useEffect(() => {
+    if (prevTicketsRef.current.length === 0) {
+      prevTicketsRef.current = tickets;
+      return;
+    }
+
+    const newNotifications: { message: string; type: 'reservation' | 'payment' }[] = [];
+
+    tickets.forEach((ticket) => {
+      const prevTicket = prevTicketsRef.current.find((t) => t.id === ticket.id);
+      
+      // Case 1: Was not reserved, now is reserved
+      if (ticket.status === 'reserved' && (!prevTicket || prevTicket.status !== 'reserved')) {
+        const alreadyNotified = newNotifications.some(n => n.message.includes(ticket.buyerName || ''));
+        if (!alreadyNotified && ticket.buyerName) {
+          if (ticket.paymentSubmitted) {
+            newNotifications.push({
+              message: `💸 ${ticket.buyerName} reservou e informou pagamento para o bilhete #${ticket.number}!`,
+              type: 'payment'
+            });
+          } else {
+            newNotifications.push({
+              message: `🎟️ Nova reserva pendente por ${ticket.buyerName} (bilhete #${ticket.number})!`,
+              type: 'reservation'
+            });
+          }
+        }
+      }
+      // Case 2: Was reserved, but now payment is newly submitted
+      else if (ticket.status === 'reserved' && prevTicket && prevTicket.status === 'reserved' && ticket.paymentSubmitted && !prevTicket.paymentSubmitted) {
+        const alreadyNotified = newNotifications.some(n => n.message.includes(ticket.buyerName || ''));
+        if (!alreadyNotified && ticket.buyerName) {
+          newNotifications.push({
+            message: `💸 Pagamento ENVIADO por ${ticket.buyerName} (bilhete #${ticket.number})! Pronto para sua validação.`,
+            type: 'payment'
+          });
+        }
+      }
+    });
+
+    if (newNotifications.length > 0) {
+      playNotificationSound();
+      const nowStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const addedToasts = newNotifications.map(n => ({
+        id: Math.random().toString(36).substr(2, 9),
+        message: n.message,
+        type: n.type,
+        time: nowStr
+      }));
+      setToasts(prev => [...addedToasts, ...prev].slice(0, 5));
+    }
+
+    prevTicketsRef.current = tickets;
+  }, [tickets]);
 
   // States for raffle configuration form
   const [isEditingRaffle, setIsEditingRaffle] = useState(false);
@@ -156,17 +253,30 @@ export default function AdminPanel({
         if (current.expiresAt && current.expiresAt < existing.expiresAt) {
           existing.expiresAt = current.expiresAt;
         }
+        if (current.paymentSubmitted) {
+          existing.paymentSubmitted = true;
+        }
       } else {
         acc.push({
           name: current.buyerName,
           phone: current.buyerPhone,
           ticketIds: [current.id],
           expiresAt: current.expiresAt || 0,
+          paymentSubmitted: current.paymentSubmitted || false,
         });
       }
     }
     return acc;
   }, []);
+
+  // Sort: paymentSubmitted first, then by earliest expiration
+  const sortedReservations = [...reservationsGrouped].sort((a, b) => {
+    if (a.paymentSubmitted && !b.paymentSubmitted) return -1;
+    if (!a.paymentSubmitted && b.paymentSubmitted) return 1;
+    return a.expiresAt - b.expiresAt;
+  });
+
+  const pendingValidationCount = sortedReservations.filter(r => r.paymentSubmitted).length;
 
   const formatTimeLeft = (expiresAt: number) => {
     const diff = expiresAt - Date.now();
@@ -209,6 +319,29 @@ export default function AdminPanel({
           </button>
         </div>
       </div>
+
+      {/* Real-time Payment Alerts Banner */}
+      {pendingValidationCount > 0 && (
+        <div className="bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-2 border-emerald-500 text-white p-5 rounded-3xl shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 animate-pulse">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-emerald-500 text-neutral-950 rounded-2xl">
+              <Bell size={24} className="animate-bounce" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-base text-emerald-400">🚨 NOVO COMPROVANTE ENVIADO!</h3>
+              <p className="text-neutral-300 text-xs mt-0.5">
+                Você tem <strong>{pendingValidationCount}</strong> reserva(s) com pagamento informado pelo cliente pendente(s) de sua validação no extrato.
+              </p>
+            </div>
+          </div>
+          <button 
+            onClick={onRefresh}
+            className="bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-xs px-4 py-2 rounded-xl transition-all active:scale-95 flex items-center gap-1.5 self-end md:self-auto shrink-0"
+          >
+            <RefreshCw size={12} className={isLoading ? "animate-spin" : ""} /> Atualizar Extrato
+          </button>
+        </div>
+      )}
 
       {/* Compartilhar Links Helper */}
       <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-6 space-y-4 shadow-xl">
@@ -469,7 +602,7 @@ export default function AdminPanel({
           <Clock size={18} className="text-amber-500" /> Reservas Pendentes Ativas (Aguardando PIX)
         </h3>
 
-        {reservationsGrouped.length === 0 ? (
+        {sortedReservations.length === 0 ? (
           <div className="text-center py-10 text-neutral-500 text-sm">
             Nenhuma reserva ativa no momento.
           </div>
@@ -486,63 +619,86 @@ export default function AdminPanel({
                 </tr>
               </thead>
               <tbody>
-                {reservationsGrouped.map((res: any, idx: number) => (
-                  <tr key={idx} className="border-b border-neutral-850 hover:bg-neutral-950/20">
-                    <td className="py-3.5 px-4 font-bold text-white">{res.name}</td>
-                    <td className="py-3.5 px-4 text-neutral-300 font-mono">
-                      <a 
-                        href={`https://wa.me/${(() => {
-                          const clean = res.phone.replace(/\D/g, '');
-                          if (clean.length === 10 || clean.length === 11) {
-                            return `55${clean}`;
-                          }
-                          return clean;
-                        })()}`} 
-                        target="_blank" 
-                        rel="noreferrer"
-                        className="text-amber-400 hover:underline flex items-center gap-1"
-                      >
-                        <Phone size={12} /> {res.phone}
-                      </a>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <div className="flex flex-wrap gap-1">
-                        {res.ticketIds.map((id: string) => (
-                          <span key={id} className="bg-amber-500/10 text-amber-500 font-bold px-2 py-0.5 rounded text-xs border border-amber-500/20">
-                            #{id}
+                {sortedReservations.map((res: any, idx: number) => {
+                  const isPaidSubmitted = res.paymentSubmitted;
+                  return (
+                    <tr 
+                      key={idx} 
+                      className={`border-b border-neutral-850 transition-all ${
+                        isPaidSubmitted 
+                          ? 'bg-emerald-950/20 border-l-4 border-l-emerald-500' 
+                          : 'hover:bg-neutral-950/20'
+                      }`}
+                    >
+                      <td className="py-3.5 px-4 font-bold text-white flex flex-col sm:flex-row sm:items-center gap-2">
+                        <span>{res.name}</span>
+                        {isPaidSubmitted && (
+                          <span className="bg-emerald-500 text-neutral-950 text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full inline-block animate-pulse shrink-0">
+                            ✅ PIX ENVIADO
                           </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-amber-500 font-mono font-bold">
-                      {formatTimeLeft(res.expiresAt)}
-                    </td>
-                    <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
-                      <button
-                        onClick={async () => {
-                          if (window.confirm(`Confirmar pagamento dos bilhetes: ${res.ticketIds.join(', ')}?`)) {
-                            await confirmPayment(res.ticketIds);
-                            onRefresh();
-                          }
-                        }}
-                        className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-all"
-                      >
-                        <CheckCircle2 size={12} /> Aprovar Pago
-                      </button>
-                      <button
-                        onClick={async () => {
-                          if (window.confirm(`Cancelar reserva e liberar bilhetes: ${res.ticketIds.join(', ')}?`)) {
-                            await cancelReservation(res.ticketIds);
-                            onRefresh();
-                          }
-                        }}
-                        className="bg-neutral-850 hover:bg-red-950/30 text-neutral-400 hover:text-red-500 font-bold text-xs px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-all border border-neutral-800"
-                      >
-                        <XCircle size={12} /> Liberar
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-neutral-300 font-mono">
+                        <a 
+                          href={`https://wa.me/${(() => {
+                            const clean = res.phone.replace(/\D/g, '');
+                            if (clean.length === 10 || clean.length === 11) {
+                              return `55${clean}`;
+                            }
+                            return clean;
+                          })()}`} 
+                          target="_blank" 
+                          rel="noreferrer"
+                          className="text-amber-400 hover:underline flex items-center gap-1"
+                        >
+                          <Phone size={12} /> {res.phone}
+                        </a>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-wrap gap-1">
+                          {res.ticketIds.map((id: string) => (
+                            <span key={id} className="bg-amber-500/10 text-amber-500 font-bold px-2 py-0.5 rounded text-xs border border-amber-500/20">
+                              #{id}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className={`py-3.5 px-4 font-mono font-bold ${isPaidSubmitted ? 'text-emerald-400' : 'text-amber-500'}`}>
+                        {isPaidSubmitted ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock size={12} className="animate-spin-slow" /> Aguardando Confirmação
+                          </span>
+                        ) : (
+                          formatTimeLeft(res.expiresAt)
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                        <button
+                          onClick={async () => {
+                            if (window.confirm(`Confirmar pagamento dos bilhetes: ${res.ticketIds.join(', ')}?`)) {
+                              await confirmPayment(res.ticketIds);
+                              onRefresh();
+                            }
+                          }}
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-all"
+                        >
+                          <CheckCircle2 size={12} /> Aprovar Pago
+                        </button>
+                        <button
+                          onClick={async () => {
+                            if (window.confirm(`Cancelar reserva e liberar bilhetes: ${res.ticketIds.join(', ')}?`)) {
+                              await cancelReservation(res.ticketIds);
+                              onRefresh();
+                            }
+                          }}
+                          className="bg-neutral-850 hover:bg-red-950/30 text-neutral-400 hover:text-red-500 font-bold text-xs px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-all border border-neutral-800"
+                        >
+                          <XCircle size={12} /> Liberar
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -673,6 +829,41 @@ export default function AdminPanel({
           </div>
         )}
       </div>
+
+      {/* Floating Notifications Center */}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-6 right-6 z-50 max-w-sm w-full space-y-3 pointer-events-none">
+          {toasts.map((toast) => (
+            <div 
+              key={toast.id} 
+              className={`p-4 rounded-2xl border shadow-2xl pointer-events-auto flex items-start gap-3 animate-slide-in ${
+                toast.type === 'payment' 
+                  ? 'bg-emerald-950 border-emerald-500/30 text-emerald-100' 
+                  : 'bg-amber-950 border-amber-500/30 text-amber-100'
+              }`}
+            >
+              <div className={`p-2 rounded-xl shrink-0 ${
+                toast.type === 'payment' ? 'bg-emerald-500 text-neutral-950' : 'bg-amber-500 text-neutral-950'
+              }`}>
+                {toast.type === 'payment' ? <CheckCircle2 size={16} /> : <Clock size={16} />}
+              </div>
+              <div className="flex-1 space-y-1">
+                <div className="text-[10px] uppercase font-bold tracking-wider opacity-60 flex justify-between items-center">
+                  <span>{toast.type === 'payment' ? 'Comprovante Recebido' : 'Nova Reserva'}</span>
+                  <span className="font-mono">{toast.time}</span>
+                </div>
+                <p className="text-xs font-semibold leading-relaxed text-white">{toast.message}</p>
+                <button 
+                  onClick={() => setToasts(prev => prev.filter(t => t.id !== toast.id))}
+                  className="text-[10px] font-bold underline hover:opacity-80 block pt-1 cursor-pointer"
+                >
+                  Dispensar
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

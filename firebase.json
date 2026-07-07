@@ -1,5 +1,6 @@
 {
   "firestore": {
-    "rules": "firestore.rules"
+    "rules": "firestore.rules",
+    "database": "ai-studio-remixrifakitchur-7fb0a144-1475-4872-97f3-f0c9d3b5c540"
   }
 }

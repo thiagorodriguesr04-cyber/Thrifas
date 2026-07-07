@@ -3,7 +3,8 @@ import { Ticket, Raffle } from './types';
 import { 
   getTickets, 
   initializeRaffle, 
-  reserveTickets
+  reserveTickets,
+  subscribeToTickets
 } from './lib/dbService';
 import RaffleHeader from './components/RaffleHeader';
 import TicketGrid from './components/TicketGrid';
@@ -23,6 +24,47 @@ import {
   X,
   Lock
 } from 'lucide-react';
+
+// Safe storage helper to avoid crashes in private browsing or embedded iframe contexts
+const safeStorage = {
+  getItem(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch (e) {
+      console.warn("localStorage.getItem blocked:", e);
+      return null;
+    }
+  },
+  setItem(key: string, value: string): void {
+    try {
+      localStorage.setItem(key, value);
+    } catch (e) {
+      console.warn("localStorage.setItem blocked:", e);
+    }
+  },
+  removeItem(key: string): void {
+    try {
+      localStorage.removeItem(key);
+    } catch (e) {
+      console.warn("localStorage.removeItem blocked:", e);
+    }
+  },
+  getSessionItem(key: string): string | null {
+    try {
+      return sessionStorage.getItem(key);
+    } catch (e) {
+      console.warn("sessionStorage.getItem blocked:", e);
+      return null;
+    }
+  },
+  setSessionItem(key: string, value: string): void {
+    try {
+      sessionStorage.setItem(key, value);
+    } catch (e) {
+      console.warn("sessionStorage.setItem blocked:", e);
+    }
+  }
+};
 
 export default function App() {
   const [isAdminMode] = useState<boolean>(() => {
@@ -50,7 +92,7 @@ export default function App() {
   const [isSuccessOpen, setIsSuccessOpen] = useState(false);
 
   // Admin authentication state
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => sessionStorage.getItem('rifapro_admin_auth') === 'true');
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => safeStorage.getSessionItem('rifapro_admin_auth') === 'true');
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminAuthError, setAdminAuthError] = useState('');
 
@@ -98,7 +140,7 @@ export default function App() {
 
     if (isValid) {
       setIsAdminAuthenticated(true);
-      sessionStorage.setItem('rifapro_admin_auth', 'true');
+      safeStorage.setSessionItem('rifapro_admin_auth', 'true');
       setAdminAuthError('');
       setAdminPasswordInput('');
     } else {
@@ -122,7 +164,7 @@ export default function App() {
           setView('admin');
         } else {
           // Check if there's an active reservation saved in localStorage
-          const savedRes = localStorage.getItem('churrasco_active_reservation');
+          const savedRes = safeStorage.getItem('churrasco_active_reservation');
           if (savedRes) {
             const parsed = JSON.parse(savedRes);
             // Check if it's still valid
@@ -130,7 +172,7 @@ export default function App() {
               setActiveReservation(parsed);
               setView('checkout');
             } else {
-              localStorage.removeItem('churrasco_active_reservation');
+              safeStorage.removeItem('churrasco_active_reservation');
             }
           }
         }
@@ -144,24 +186,14 @@ export default function App() {
     setupApp();
   }, []);
 
-  // 2. Setup Background Polling to keep tickets lists fresh & automatically release expired reservations
+  // 2. Setup Real-time Listener to keep tickets lists fresh instantly
   useEffect(() => {
-    const fetchFreshData = async () => {
-      try {
-        const freshTickets = await getTickets();
-        setTickets(freshTickets);
-      } catch (e) {
-        console.error("Error polling fresh tickets:", e);
-      }
-    };
-
-    // Poll every 10 seconds
-    refreshInterval.current = setInterval(fetchFreshData, 10000);
+    const unsubscribe = subscribeToTickets((freshTickets) => {
+      setTickets(freshTickets);
+    });
 
     return () => {
-      if (refreshInterval.current) {
-        clearInterval(refreshInterval.current);
-      }
+      unsubscribe();
     };
   }, []);
 
@@ -215,7 +247,7 @@ export default function App() {
         
         setActiveReservation(newReservation);
         // Persist reservation in localStorage in case of page reload
-        localStorage.setItem('churrasco_active_reservation', JSON.stringify(newReservation));
+        safeStorage.setItem('churrasco_active_reservation', JSON.stringify(newReservation));
         
         setSelectedTickets([]);
         setIsModalOpen(false);
@@ -235,7 +267,7 @@ export default function App() {
   };
 
   const handleTimerExpired = () => {
-    localStorage.removeItem('churrasco_active_reservation');
+    safeStorage.removeItem('churrasco_active_reservation');
     setActiveReservation(null);
     setIsExpiredOpen(true);
     setView('selection');
@@ -243,7 +275,7 @@ export default function App() {
   };
 
   const handlePaymentConfirmedSimulation = () => {
-    localStorage.removeItem('churrasco_active_reservation');
+    safeStorage.removeItem('churrasco_active_reservation');
     setActiveReservation(null);
     setIsSuccessOpen(true);
     setView('selection');
@@ -251,7 +283,7 @@ export default function App() {
   };
 
   const handleBackToSelection = () => {
-    localStorage.removeItem('churrasco_active_reservation');
+    safeStorage.removeItem('churrasco_active_reservation');
     setActiveReservation(null);
     setView('selection');
     handleManualRefresh();
@@ -275,13 +307,16 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* View Switching buttons only shown if in admin mode URL */}
-            {isAdminMode && (
+            {/* View Switching buttons only shown if in admin mode or currently viewing admin panel */}
+            {(isAdminMode || view === 'admin') && (
               <button
                 id="btn-goto-rifa"
                 onClick={() => {
-                  // Completely separate links: redirect to standard page without the admin queries
-                  window.location.href = window.location.origin + window.location.pathname;
+                  if (view === 'admin') {
+                    setView('selection');
+                  } else {
+                    window.location.href = window.location.origin + window.location.pathname;
+                  }
                 }}
                 className="bg-neutral-900 hover:bg-neutral-850 border border-neutral-800 hover:border-neutral-750 text-neutral-300 font-bold text-xs px-4 py-2.5 rounded-xl flex items-center gap-1.5 transition-all active:scale-95"
               >
@@ -422,6 +457,20 @@ export default function App() {
           </>
         )}
       </main>
+
+      {/* Footer / Copyright & Admin Access Gateway */}
+      <footer className="max-w-7xl mx-auto px-6 py-12 border-t border-neutral-900 mt-16 text-center text-neutral-500 text-xs select-none">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+          <p>© {new Date().getFullYear()} TH Rifas. Todos os direitos reservados.</p>
+          <button 
+            onClick={() => setView(view === 'admin' ? 'selection' : 'admin')}
+            className="flex items-center gap-1.5 hover:text-amber-500 text-neutral-400 font-medium transition-colors cursor-pointer py-1.5 px-3 rounded-lg hover:bg-neutral-900 border border-transparent hover:border-neutral-800"
+          >
+            <Shield size={14} /> 
+            {view === 'admin' ? 'Ver Área do Cliente' : 'Área do Organizador'}
+          </button>
+        </div>
+      </footer>
 
       {/* MODAL: Enter Name/WhatsApp for reserving */}
       {raffle && (

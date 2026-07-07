@@ -9,8 +9,66 @@ import {
   getDocs, 
   writeBatch,
   query,
-  where
+  where,
+  getDocFromServer,
+  onSnapshot
 } from 'firebase/firestore';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  }
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: null,
+      email: null,
+      emailVerified: null,
+      isAnonymous: null,
+      tenantId: null,
+      providerInfo: []
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+// Test Firestore connection on boot
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'raffles', RAFFLE_DOC_ID));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error("Please check your Firebase configuration. The client is offline.");
+    }
+  }
+}
+testConnection();
 
 const RAFFLE_DOC_ID = 'main_raffle';
 
@@ -67,7 +125,7 @@ export async function initializeRaffle(): Promise<Raffle> {
     } as Raffle;
   } catch (error) {
     console.error("Error initializing raffle in Firestore:", error);
-    return defaultRaffle;
+    handleFirestoreError(error, OperationType.GET, `raffles/${RAFFLE_DOC_ID}`);
   }
 }
 
@@ -86,14 +144,16 @@ export async function resetAllTickets(totalCount: number = 100): Promise<void> {
         buyerPhone: null,
         reservedAt: null,
         expiresAt: null,
-        confirmedAt: null
+        confirmedAt: null,
+        paymentSubmitted: null,
+        paymentSubmittedAt: null
       };
       batch.set(ticketRef, ticketData);
     }
     await batch.commit();
   } catch (error) {
     console.error("Error resetting tickets in Firestore:", error);
-    throw error;
+    handleFirestoreError(error, OperationType.WRITE, 'tickets');
   }
 }
 
@@ -111,7 +171,7 @@ export async function getTickets(): Promise<Ticket[]> {
     const expiredTicketIds: string[] = [];
 
     const processedTickets = tickets.map((ticket) => {
-      if (ticket.status === 'reserved' && ticket.expiresAt && ticket.expiresAt < now) {
+      if (ticket.status === 'reserved' && !ticket.paymentSubmitted && ticket.expiresAt && ticket.expiresAt < now) {
         expiredTicketIds.push(ticket.id);
         return {
           ...ticket,
@@ -120,7 +180,9 @@ export async function getTickets(): Promise<Ticket[]> {
           buyerPhone: null,
           reservedAt: null,
           expiresAt: null,
-          confirmedAt: null
+          confirmedAt: null,
+          paymentSubmitted: null,
+          paymentSubmittedAt: null
         };
       }
       return ticket;
@@ -137,7 +199,9 @@ export async function getTickets(): Promise<Ticket[]> {
           buyerPhone: null,
           reservedAt: null,
           expiresAt: null,
-          confirmedAt: null
+          confirmedAt: null,
+          paymentSubmitted: null,
+          paymentSubmittedAt: null
         });
       });
       await batch.commit().catch((e) => console.error("Error batch releasing expired tickets:", e));
@@ -146,7 +210,7 @@ export async function getTickets(): Promise<Ticket[]> {
     return processedTickets.sort((a, b) => parseInt(a.number) - parseInt(b.number));
   } catch (error) {
     console.error("Error getting tickets from Firestore:", error);
-    return [];
+    handleFirestoreError(error, OperationType.LIST, 'tickets');
   }
 }
 
@@ -161,8 +225,9 @@ export async function reserveTickets(
   }
 
   const now = Date.now();
-  const reservationTimeInMs = 20 * 60 * 1000; // 20 minutes
-  const expiresAt = now + reservationTimeInMs;
+  const dbReservationTimeInMs = 10 * 24 * 60 * 60 * 1000; // 10 days in the database to prevent premature expiry
+  const dbExpiresAt = now + dbReservationTimeInMs;
+  const clientExpiresAt = now + 45 * 60 * 1000; // 45 minutes for visual checkout timer
 
   try {
     // Check if any selected ticket is already occupied
@@ -195,15 +260,17 @@ export async function reserveTickets(
         buyerName,
         buyerPhone,
         reservedAt: now,
-        expiresAt,
-        confirmedAt: null
+        expiresAt: dbExpiresAt,
+        confirmedAt: null,
+        paymentSubmitted: null,
+        paymentSubmittedAt: null
       });
     }
     await batch.commit();
-    return { success: true, expiresAt };
+    return { success: true, expiresAt: clientExpiresAt };
   } catch (error) {
     console.error("Error reserving tickets in Firestore:", error);
-    return { success: false, error: 'Ocorreu um erro ao salvar as reservas no banco de dados.' };
+    handleFirestoreError(error, OperationType.WRITE, 'tickets');
   }
 }
 
@@ -217,13 +284,15 @@ export async function confirmPayment(ticketIds: string[]): Promise<void> {
       batch.update(ticketRef, {
         status: 'sold',
         confirmedAt: now,
-        expiresAt: null
+        expiresAt: null,
+        paymentSubmitted: null,
+        paymentSubmittedAt: null
       });
     }
     await batch.commit();
   } catch (error) {
     console.error("Error confirming payment in Firestore:", error);
-    throw error;
+    handleFirestoreError(error, OperationType.WRITE, 'tickets');
   }
 }
 
@@ -239,13 +308,34 @@ export async function cancelReservation(ticketIds: string[]): Promise<void> {
         buyerPhone: null,
         reservedAt: null,
         expiresAt: null,
-        confirmedAt: null
+        confirmedAt: null,
+        paymentSubmitted: null,
+        paymentSubmittedAt: null
       });
     }
     await batch.commit();
   } catch (error) {
     console.error("Error releasing tickets in Firestore:", error);
-    throw error;
+    handleFirestoreError(error, OperationType.WRITE, 'tickets');
+  }
+}
+
+// Mark tickets as payment submitted (client claimed payment)
+export async function submitPaymentNotification(ticketIds: string[]): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const now = Date.now();
+    for (const id of ticketIds) {
+      const ticketRef = doc(db, 'tickets', id);
+      batch.update(ticketRef, {
+        paymentSubmitted: true,
+        paymentSubmittedAt: now
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    console.error("Error submitting payment notification in Firestore:", error);
+    handleFirestoreError(error, OperationType.WRITE, 'tickets');
   }
 }
 
@@ -256,6 +346,64 @@ export async function updateRaffleConfig(config: Partial<Raffle>): Promise<void>
     await updateDoc(raffleDocRef, config);
   } catch (error) {
     console.error("Error updating raffle config in Firestore:", error);
-    throw error;
+    handleFirestoreError(error, OperationType.UPDATE, `raffles/${RAFFLE_DOC_ID}`);
   }
+}
+
+// Real-time listener subscription for tickets
+export function subscribeToTickets(callback: (tickets: Ticket[]) => void): () => void {
+  const ticketsColRef = collection(db, 'tickets');
+  return onSnapshot(ticketsColRef, (snapshot) => {
+    const ticketsList: Ticket[] = [];
+    snapshot.forEach((doc) => {
+      ticketsList.push(doc.data() as Ticket);
+    });
+
+    const now = Date.now();
+    const expiredTicketIds: string[] = [];
+
+    const processedTickets = ticketsList.map((ticket) => {
+      if (ticket.status === 'reserved' && !ticket.paymentSubmitted && ticket.expiresAt && ticket.expiresAt < now) {
+        expiredTicketIds.push(ticket.id);
+        return {
+          ...ticket,
+          status: 'available' as const,
+          buyerName: null,
+          buyerPhone: null,
+          reservedAt: null,
+          expiresAt: null,
+          confirmedAt: null,
+          paymentSubmitted: null,
+          paymentSubmittedAt: null
+        };
+      }
+      return ticket;
+    });
+
+    // Asynchronously release expired tickets in Firestore if found
+    if (expiredTicketIds.length > 0) {
+      const batch = writeBatch(db);
+      expiredTicketIds.forEach((id) => {
+        const ticketRef = doc(db, 'tickets', id);
+        batch.update(ticketRef, {
+          status: 'available',
+          buyerName: null,
+          buyerPhone: null,
+          reservedAt: null,
+          expiresAt: null,
+          confirmedAt: null,
+          paymentSubmitted: null,
+          paymentSubmittedAt: null
+        });
+      });
+      batch.commit().catch((err) => {
+        console.error("Error committing expired releases in real-time listener:", err);
+      });
+    }
+
+    // Sort and return
+    callback(processedTickets.sort((a, b) => parseInt(a.number) - parseInt(b.number)));
+  }, (error) => {
+    console.error("Error in subscribeToTickets listener:", error);
+  });
 }

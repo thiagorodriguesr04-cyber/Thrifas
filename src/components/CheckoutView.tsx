@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Ticket, Raffle } from '../types';
 import { Clock, Copy, Check, ChevronLeft, AlertTriangle, QrCode, DollarSign, ExternalLink, MessageCircle } from 'lucide-react';
-import { cancelReservation } from '../lib/dbService';
+import { cancelReservation, submitPaymentNotification } from '../lib/dbService';
 
 interface CheckoutViewProps {
   raffle: Raffle;
@@ -31,7 +31,7 @@ export default function CheckoutView({
   const [isCanceled, setIsCanceled] = useState(false);
 
   const totalCost = reservedTicketIds.length * raffle.pricePerTicket;
-  const totalDuration = 20 * 60 * 1000; // 20 minutes in ms
+  const totalDuration = 45 * 60 * 1000; // 45 minutes in ms
 
   // Link de cobrança Nubank ou link customizado pelo administrador
   const pixPayload = raffle.pixPaymentLink || 'https://nubank.com.br/cobrar/aupe43/6a4ae210-fe24-4aff-a4d8-214e79136e49';
@@ -121,8 +121,15 @@ Estou enviando o comprovante em anexo para confirmação! Obrigado!`;
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const simulatePaymentVerification = () => {
+  const simulatePaymentVerification = async () => {
     setIsVerifying(true);
+    try {
+      // Persist the payment notification in Firestore so the administrator instantly sees it
+      await submitPaymentNotification(reservedTicketIds);
+    } catch (err) {
+      console.error("Error sending payment notification:", err);
+    }
+    
     // Simulates checking the database / backend PIX receipt. 
     // Usually took 2 seconds to make it feel authentic and reliable.
     setTimeout(() => {
@@ -179,7 +186,7 @@ Estou enviando o comprovante em anexo para confirmação! Obrigado!`;
               />
             </div>
             <div className="text-[10px] text-neutral-400 font-semibold text-right">
-              Os bilhetes voltará a ficar disponíveis após este tempo
+              Pague dentro do prazo para confirmar sua participação!
             </div>
           </div>
         </div>
